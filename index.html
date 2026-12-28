@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
-<title>غيث كورة — Ghaith Kora</title>
+<title>كورة مصر — Kora Masr</title>
 <meta name="claude:search" content="لعبة كورة قدم صغيرة بشكل ثلاثي الأبعاد على الموبايل. تلعب ماتشات 11 ضد 11 برسم 3D، تكسب كوينز، تفتح باكيجات لعيبة خيالية، تظبط التشكيلة وتختار المدرب وطريقة اللعب.">
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
@@ -600,59 +600,42 @@ async function pullProfile(){
  try{return await fsGet('kora_users/'+AUTH.uid)}catch(e){return null}
 }
 /* ============================================================
-   الأون لاين — WebRTC + Firestore كقناة تعارف
+   الأون لاين — غرف على Firestore (نقل الحالة عن طريق الداتابيز)
    ============================================================ */
-const ICE={iceServers:[
- {urls:['stun:stun.l.google.com:19302','stun:stun1.l.google.com:19302']},
- {urls:'turn:openrelay.metered.ca:80',username:'openrelayproject',credential:'openrelayproject'},
- {urls:'turn:openrelay.metered.ca:443',username:'openrelayproject',credential:'openrelayproject'}
-]};
-const NET={role:null,code:null,pc:null,dc:null,state:'idle',msg:'',opp:null,rin:{x:0,y:0,s:false},act:null,
- lastSnap:0,snapMs:70,poll:null,timeout:null,peerSquad:null,mySquad:null,endScore:null,ping:0};
+const NET={role:null,code:null,state:'idle',msg:'',opp:null,rin:{x:0,y:0,s:false},act:null,
+ snapMs:200,poll:null,timeout:null,peerSquad:null,endScore:null,lastSeq:0,inSeq:0,relay:null,ended:false};
 function toast(t,ms){const el=document.getElementById('toast');if(!el)return;el.textContent=t;el.className='on';clearTimeout(toast._t);toast._t=setTimeout(()=>el.className='',ms||2600)}
 function genCode(){const A='23456789ABCDEFGHJKLMNPQRSTUVWXYZ';let s='';for(let i=0;i<5;i++)s+=A[Math.floor(Math.random()*A.length)];return s}
 function squadOut(){
- const S=S;if(!S)return [];
+ const S=window.S;if(!S)return [];
  return (S.line||[]).map(id=>{const p=(S.players||[]).find(q=>q.id==id);if(!p)return null;
   return{n:p.n,short:p.short||'',pos:p.pos,r:p.r,pac:p.pac,sho:p.sho,pas:p.pas,def:p.def}}).filter(Boolean);
 }
 function netReset(){
- clearInterval(NET.poll);clearTimeout(NET.timeout);
- if(NET.dc){try{NET.dc.close()}catch(e){}}
- if(NET.pc){try{NET.pc.close()}catch(e){}}
- NET.role=null;NET.code=null;NET.pc=null;NET.dc=null;NET.state='idle';NET.opp=null;NET.endScore=null;
+ clearInterval(NET.poll);clearInterval(NET.relay);clearTimeout(NET.timeout);
+ NET.role=null;NET.code=null;NET.state='idle';NET.opp=null;NET.endScore=null;NET.ended=false;NET.lastSeq=0;NET.inSeq=0;
 }
-function iceDone(pc){return new Promise(res=>{if(pc.iceGatheringState==='complete')return res();
- let done=false;const fin=()=>{if(done)return;done=true;res()};
- pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete')fin()});
- setTimeout(fin,4000)})}
-function bindDc(dc){
- NET.dc=dc;
- dc.onopen=()=>{NET.state='connected';NET.msg='متوصلين';netUI();
-   dcSend({t:'hello',n:AUTH.name||'لاعب',sq:squadOut()})};
- dc.onclose=()=>{if(NET.state!=='done'){NET.state='closed';NET.msg='الاتصال قفل';netUI()}};
- dc.onerror=()=>{NET.msg='مشكلة في الاتصال';netUI()};
- dc.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch(_){return}netRecv(m)};
+async function fsPatch(path,obj,mask){
+ const t=await ensureTok();if(!t)throw new Error('لازم تدخل بحساب الأول');
+ const fields={};for(const k in obj)fields[k]=enc(obj[k]);
+ const r=await fetch(FSURL+path+'?updateMask.fieldPaths='+encodeURIComponent(mask),
+  {method:'PATCH',headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'},body:JSON.stringify({fields})});
+ if(!r.ok)throw new Error('FS '+r.status);
+ return true;
 }
-function dcSend(o){if(NET.dc&&NET.dc.readyState==='open'){try{NET.dc.send(JSON.stringify(o));return true}catch(e){}}return false}
 async function hostRoom(){
  if(!logged()){toast('لازم تدخل بحساب الأول');show('login');return}
  netReset();NET.role='host';NET.code=genCode();NET.state='waiting';NET.msg='بنجهز الروم…';netUI();
  try{
-  const pc=new RTCPeerConnection(ICE);NET.pc=pc;
-  pc.onconnectionstatechange=()=>{if(['failed','disconnected','closed'].includes(pc.connectionState)&&NET.state!=='connected'&&NET.state!=='done'){NET.state='failed';NET.msg='الاتصال فشل — جرب تاني';netUI()}};
-  bindDc(pc.createDataChannel('kora',{ordered:true}));
-  const off=await pc.createOffer();await pc.setLocalDescription(off);
-  await iceDone(pc);
-  await fsSet('kora_rooms/'+NET.code,{host:AUTH.uid,hostName:AUTH.name||'لاعب',offer:pc.localDescription.sdp,state:'offer',ts:Date.now()});
+  await fsSet('kora_rooms/'+NET.code,{host:AUTH.uid,hostName:AUTH.name||'لاعب',state:'waiting',ts:Date.now()});
   NET.state='waiting';NET.msg='مستنيين صاحبك يدخل الكود';netUI();
   NET.poll=setInterval(async()=>{
-   if(NET.state==='connected'||NET.state==='failed'){clearInterval(NET.poll);return}
+   if(NET.state==='playing'||NET.state==='failed'){clearInterval(NET.poll);return}
    try{const d=await fsGet('kora_rooms/'+NET.code);
-    if(d&&d.answer&&!pc.currentRemoteDescription){await pc.setRemoteDescription({type:'answer',sdp:d.answer});NET.opp=d.guestName||'خصمك';NET.msg='بيتوصل…';netUI()}
+    if(d&&d.guest){NET.opp=d.guestName||'خصمك';NET.peerSquad=d.sq||null;if(NET.state!=='ready'){NET.state='ready';NET.msg='صاحبك دخل! ابدأ الماتش';netUI()}}
    }catch(e){}
-  },1300);
-  NET.timeout=setTimeout(()=>{if(NET.state!=='connected'){NET.state='failed';NET.msg='محدش دخل الروم. جرب تاني.';netUI()}},90000);
+  },1500);
+  NET.timeout=setTimeout(()=>{if(NET.state==='waiting'){NET.state='failed';NET.msg='محدش دخل الروم. جرب تاني.';netUI()}},120000);
  }catch(e){NET.state='failed';NET.msg='مش قادر أعمل روم: '+(e.message||e);netUI()}
 }
 async function joinRoom(code){
@@ -661,70 +644,60 @@ async function joinRoom(code){
  netReset();NET.role='guest';NET.code=code;NET.state='joining';NET.msg='بندور على الروم…';netUI();
  try{
   const d=await fsGet('kora_rooms/'+code);
-  if(!d||!d.offer){NET.state='failed';NET.msg='مفيش روم بالكود ده';netUI();return}
+  if(!d||!d.host){NET.state='failed';NET.msg='مفيش روم بالكود ده';netUI();return}
   NET.opp=d.hostName||'خصمك';
-  const pc=new RTCPeerConnection(ICE);NET.pc=pc;
-  pc.ondatachannel=e=>bindDc(e.channel);
-  pc.onconnectionstatechange=()=>{if(['failed','disconnected'].includes(pc.connectionState)&&NET.state!=='connected'){NET.state='failed';NET.msg='الاتصال فشل — جرب تاني';netUI()}};
-  await pc.setRemoteDescription({type:'offer',sdp:d.offer});
-  const ans=await pc.createAnswer();await pc.setLocalDescription(ans);
-  await iceDone(pc);
-  await fsSet('kora_rooms/'+code,{guest:AUTH.uid,guestName:AUTH.name||'لاعب',answer:pc.localDescription.sdp,state:'answer',ts:Date.now()});
-  NET.state='joining';NET.msg='بيتوصل…';netUI();
-  NET.timeout=setTimeout(()=>{if(NET.state!=='connected'){NET.state='failed';NET.msg='الاتصال متمّش. جرب تاني.';netUI()}},60000);
+  await fsPatch('kora_rooms/'+code,{guest:AUTH.uid,guestName:AUTH.name||'لاعب',sq:squadOut(),state:'joined',ts:Date.now()},'guest');
+  await fsPatch('kora_rooms/'+code,{guestName:AUTH.name||'لاعب',sq:squadOut(),state:'joined'},'guestName');
+  NET.state='ready';NET.msg='داخل الروم — مستنيين صاحب الروم يبدأ';netUI();
+  NET.poll=setInterval(async()=>{
+   try{const d=await fsGet('kora_rooms/'+NET.code);
+    if(!d)return;
+    if(d.setup&&!M){netApplySetup(d.setup);startNetGuest();return}
+    if(d.ended&&M&&M.net){netGuestEnd({s:d.fs||M.score});clearInterval(NET.poll)}
+   }catch(e){}
+  },1200);
+  NET.timeout=setTimeout(()=>{if(NET.state!=='playing'){NET.msg='صاحب الروم لسه مبدأش'}},90000);
  }catch(e){NET.state='failed';NET.msg='مش قادر أدخل: '+(e.message||e);netUI()}
 }
-function netRecv(m){
- if(m.t==='hello'){NET.peerSquad=m.sq||[];NET.opp=m.n||NET.opp;if(NET.role==='host'){netUI()}}
- else if(m.t==='go'){startNetGuest()}
- else if(m.t==='setup'){netApplySetup(m)}
- else if(m.t==='s'){netApplySnap(m)}
- else if(m.t==='i'){NET.rin={x:+m.x||0,y:+m.y||0,s:!!m.s}}
- else if(m.t==='a'){NET.act={k:m.k,d:m.d}}
- else if(m.t==='end'){netGuestEnd(m)}
- else if(m.t==='bye'){NET.msg='الخصم خرج';NET.state='closed';netUI();toast('الخصم خرج من الماتش')}
-}
-/* ---------- شبكة: اللعب ---------- */
+/* ---------- اللعب: نقل الحالة ---------- */
 let netSnapInt=null;
 function startNetHost(){
- const S=S;
  startMatch({mode:'online'});
- const M=M;
  M.net={role:'host'};
- // فرقة الضيف على فريق الخصم
  const sq=(NET.peerSquad||[]).slice(0,11);
  if(sq.length===11){
   const away=M.players.filter(p=>p.t==1);
-  sq.forEach((s,i)=>{const p=away[i];if(!p)return;Object.assign(p,{n:s.n||p.n,r:s.r||p.r,pac:s.pac||p.pac,sho:s.sho||p.sho,pas:s.pas||p.pas,def:s.def||p.def,look:(typeof look==='function')?look(s.n||p.n):p.look})});
+  sq.forEach((s,i)=>{const p=away[i];if(!p)return;Object.assign(p,{n:s.n||p.n,r:s.r||p.r,pac:s.pac||p.pac,sho:s.sho||p.sho,pas:s.pas||p.pas,def:s.def||p.def,look:look(s.n||p.n)})});
   M.opp=Math.round(sq.reduce((a,s)=>a+(s.r||70),0)/11);
  }
- dcSend({t:'setup',names:M.players.map(p=>p.n),teams:['فريقي',NET.opp||'الخصم'],dur:DUR});
- netSnapInt=setInterval(()=>{if(!M||!M.net)return;if(NET.dc&&NET.dc.readyState==='open')dcSend(netSnap())},NET.snapMs);
- window.__netHostEnd=()=>{clearInterval(netSnapInt);dcSend({t:'end',s:M.score})};
+ const setup={names:M.players.map(p=>p.n),dur:DUR};
+ fsPatch('kora_rooms/'+NET.code,{setup,started:true},'setup').then(()=>fsPatch('kora_rooms/'+NET.code,{started:true},'started')).catch(()=>{});
+ netRelayOn('host');
+ window.__netHostEnd=()=>{clearInterval(netSnapInt);fsPatch('kora_rooms/'+NET.code,{ended:true,fs:M.score},'ended').catch(()=>{})};
  NET.state='playing';
 }
 function netSnap(){
- const M=M;const p=[];
+ const p=[];
  for(const q of M.players)p.push(Math.round(q.x*10)/10,Math.round(q.y*10)/10,Math.round((q.ang||0)*100)/100,Math.round((q.run||0)*10)/10);
- return {t:'s',p:p,b:[Math.round(M.ball.x*10)/10,Math.round(M.ball.y*10)/10,Math.round(M.ball.z*100)/100],
+ return {p,b:[Math.round(M.ball.x*10)/10,Math.round(M.ball.y*10)/10,Math.round(M.ball.z*100)/100],
   s:M.score,ti:Math.round(M.time*10)/10,o:M.own?(M.own.i+(M.own.t?11:0)):-1,c:M.rc?(M.rc.i+11):-1};
 }
 function startNetGuest(){
- const M0=M;
- startMatch({mode:'online'});
- const M=M;M.net={role:'guest'};
- // وقف المحاكاة المحلية
- M.pause=0;M.intro=0.1;
- NET.state='playing';
- netUI();
+ if(!M)startMatch({mode:'online'});
+ M.net={role:'guest'};
+ M.intro=0;M.pause=0;
+ const vs=document.getElementById('vs');if(vs)vs.className='';
+ const mt=document.getElementById('match');if(mt)mt.classList.remove('cin');
+ netRelayOn('guest');
+ NET.state='playing';netUI();
 }
 function netApplySetup(m){
- const M=M;if(!M)return;
- if(Array.isArray(m.names))M.players.forEach((p,i)=>{if(m.names[i]){p.n=m.names[i];p.look=(typeof look==='function')?look(m.names[i]):p.look}});
+ if(!M)return;
+ if(Array.isArray(m.names))M.players.forEach((p,i)=>{if(m.names[i]){p.n=m.names[i];p.look=look(m.names[i])}});
  if(m.dur)DUR=m.dur;
 }
 function netApplySnap(m){
- const M=M;if(!M)return;
+ if(!M)return;
  const p=m.p||[];
  for(let i=0;i<M.players.length;i++){
   const q=M.players[i],b=i*4;
@@ -739,10 +712,9 @@ function netApplySnap(m){
  M.own=m.o>=0?M.players[m.o]:null;
  M.rc=m.c>=0?M.players[m.c]:null;
  if(M.rc)M.me=M.rc;
- NET.lastSnap=Date.now();
 }
 function netInterp(dt){
- const M=M;if(!M)return;
+ if(!M)return;
  const k=Math.min(1,dt*13);
  for(const q of M.players){
   if(q.tx===undefined)continue;
@@ -755,19 +727,38 @@ function netInterp(dt){
  }
  const b=M.ball;b.rx+=(b.tx-b.rx)*k;b.ry+=(b.ty-b.ry)*k;b.x=b.rx;b.y=b.ry;b.z=b.tz||0;
 }
+function netRelayOn(role){
+ clearInterval(NET.relay);
+ if(role==='host'){
+  NET.relay=setInterval(async()=>{
+   if(!M||!M.net)return;
+   if(typeof netPickRemote==='function')netPickRemote();
+   try{await fsPatch('kora_rooms/'+NET.code,{snap:netSnap()},'snap')}catch(e){}
+   try{const d=await fsGet('kora_rooms/'+NET.code);
+    if(d&&d.inp){NET.rin={x:+d.inp.x||0,y:+d.inp.y||0,s:!!d.inp.s};
+     if(d.inp.seq&&d.inp.seq!==NET.lastSeq){NET.lastSeq=d.inp.seq;if(d.inp.a)NET.act={k:d.inp.a,d:d.inp.d||'tap'}}
+    }
+   }catch(e){}
+  },NET.snapMs);
+ }else{
+  NET.relay=setInterval(async()=>{
+   if(!M||!M.net)return;
+   try{const d=await fsGet('kora_rooms/'+NET.code);if(d&&d.snap)netApplySnap(d.snap)}catch(e){}
+   const a=NET.act;NET.act=null;
+   try{await fsPatch('kora_rooms/'+NET.code,{inp:{x:Math.round(input.x*100)/100,y:Math.round(input.y*100)/100,s:!!input.sprint,a:a?a.k:null,d:a?a.d:null,seq:++NET.inSeq}},'inp')}catch(e){}
+  },NET.snapMs);
+ }
+}
 function netGuestEnd(m){
- const M=M;
- NET.endScore=m.s;NET.state='done';clearInterval(netSnapInt);
- try{dcSend({t:'bye'})}catch(e){}
+ NET.endScore=m.s;NET.state='done';clearInterval(NET.relay);
  setTimeout(()=>{
   const a=m.s?m.s[0]:0,b=m.s?m.s[1]:0;
   const win=a>b,lose=a<b;
-  if(win&&S){S.wins=(S.wins||0)+1;S.played=(S.played||0)+1;S.coins=(S.coins||0)+40;if(typeof save==='function')save()}
-  else if(S){S.played=(S.played||0)+1;if(typeof save==='function')save()}
+  if(win&&S){S.wins=(S.wins||0)+1;S.played=(S.played||0)+1;S.coins=(S.coins||0)+40;save()}
+  else if(S){S.played=(S.played||0)+1;save()}
   const el=document.getElementById('report');
   el.innerHTML=`<div class="wrap"><h1>${win?'كسبت! 🏆':lose?'خسرت':'تعادل'}</h1><p class="big">${a} - ${b}</p><p class="muted">${win?'+40 كوين':'الماتش الجاي أحسن'}</p><button class="gold big" onclick="$('report').className='';show('home')">تمام</button></div>`;
   el.className='on';
-  if(typeof NET!=='undefined'){NET.state='done'}
  },300);
 }
 /* ---------- شاشات ---------- */
@@ -807,7 +798,7 @@ function online(){const el=document.getElementById('online');if(!el)return;
 function login(){
  const el=document.getElementById('login');if(!el)return;
  el.innerHTML=`<div class="wrap">
-  <div class="lg-head">${logo(96)}<h1>غيث كورة</h1><div class="sub">ادخل بحسابك عشان تلعب أون لاين وتفضل نتيجتك محفوظة.<br>أو العب على طول من غير حساب.</div></div>
+  <div class="lg-head">${logo(96)}<h1>كورة مصر</h1><div class="sub">ادخل بحسابك عشان تلعب أون لاين وتفضل نتيجتك محفوظة.<br>أو العب على طول من غير حساب.</div></div>
   <div class="err" id="lerr"></div>
   <div class="field"><label>الإيميل</label><input id="lemail" type="email" inputmode="email" autocomplete="email" placeholder="you@example.com"></div>
   <div class="field"><label>الباسورد</label><input id="lpass" type="password" autocomplete="current-password" placeholder="••••••"></div>
@@ -938,7 +929,7 @@ let logoN=0;function logo(sz){const gid="gd"+(logoN++);return`<svg class="logo" 
 <g class="rays" stroke="#e8b730" stroke-width="3">${[...Array(9)].map((_,i)=>{const a=Math.PI+i*Math.PI/8;return`<path d="M${100+Math.cos(a)*24} ${112+Math.sin(a)*24}L${100+Math.cos(a)*36} ${112+Math.sin(a)*36}"/>`}).join('')}</g>
 <path d="M36 132L76 84L116 132Z" fill="url(#${gid})"/><path d="M76 84L116 132H88Z" fill="#a5741a"/><path d="M94 132L130 92L166 132Z" fill="url(#${gid})"/><path d="M130 92L166 132H140Z" fill="#a5741a"/>
 <circle cx="100" cy="47" r="24" fill="#fff" stroke="#111" stroke-width="3"/><path d="M100 36l11 8-4 13h-14l-4-13z" fill="#111"/><path d="M100 36v-13M111 44l12-4M107 57l8 11M93 57l-8 11M89 44l-12-4" stroke="#111" stroke-width="3"/>
-<text x="100" y="162" text-anchor="middle" font-size="26" font-weight="900" fill="url(#${gid})" font-family="system-ui">غيث كورة</text><text x="100" y="187" text-anchor="middle" font-size="17" font-weight="800" fill="#fff" font-family="system-ui">★ مصر ★</text></svg>`}
+<text x="100" y="162" text-anchor="middle" font-size="26" font-weight="900" fill="url(#${gid})" font-family="system-ui">كورة مصر</text><text x="100" y="187" text-anchor="middle" font-size="17" font-weight="800" fill="#fff" font-family="system-ui">★ مصر ★</text></svg>`}
 function show(id){document.querySelectorAll('.screen').forEach(e=>{const on=e.id==id;e.classList.toggle('on',on);e.classList.toggle('enter',on);if(on){e.scrollTop=0;setTimeout(()=>e.classList.remove('enter'),900)}});$('match').classList.toggle('on',id=='match');if(id!='squad')edit=false;if(R[id])R[id]()}
 let edit=false;
 const head=t=>`<div class="bar"><button onclick="show('home')">رجوع</button><h2>${t}</h2><span class="pts"><co-in></co-in> ${S.coins}</span></div>`;
@@ -983,7 +974,7 @@ function hero(id){const[kit,skin,hair,st,beard]=ART[id],gk=id=='wall',coachy=id=
 const R={
 home(){const top=[...S.line.map(byId)].sort((a,b)=>b.r-a.r).slice(0,3),m=coach(),rd=ready();
  $('home').innerHTML=`<div class="wrap menu">
- <div class="bar top">${logo(38)}<div class="who"><b>غيث كورة</b><small>فوز ${S.wins} من ${S.played}</small></div><span class="ovr">${rating()}</span><span class="pts"><co-in></co-in> ${S.coins}</span></div>
+ <div class="bar top">${logo(38)}<div class="who"><b>كورة مصر</b><small>فوز ${S.wins} من ${S.played}</small></div><span class="ovr">${rating()}</span><span class="pts"><co-in></co-in> ${S.coins}</span></div>
  ${S.note?`<div class="bar note">${S.note}</div>`:''}
  <button class="tile hero" onclick="startMatch()"><div class="beams"></div><div class="stars3">${[top[1],top[0],top[2]].map(p=>card(p)).join('')}</div><strong>العب ماتش</strong><small>11 ضد 11 • الفوز بـ 30 <co-in></co-in></small><span class="roll">⚽</span></button>
  <div class="cols"><button class="tall" onclick="show('packs')"><strong>الباكيجات</strong><small>لعيبة ومدربين</small>${hero('magic')}<span class="open">افتح 🎁</span></button><div class="tiles"><button class="tile a" onclick="selSlot=null;show('squad')"><i>👥</i><strong>التشكيلة</strong><small>${m.t}</small></button>
@@ -1106,7 +1097,7 @@ function mosque(c=''){return`<svg class="${c}" viewBox="0 0 200 120" preserveAsp
 R.packs=()=>{$('packs').innerHTML=`<div class="wrap">${head('باكيج رمضان')}${deco()}<div class="tallgrid">${PACKS.map(k=>`<div class="tpack p6"><strong>${k.n}</strong><small>${k.d}</small>${mosque()}<button class="gold" ${S.coins<k.price?'disabled':''} onclick="openPack('${k.id}')">${k.price} <co-in></co-in></button></div>`).join('')}</div><button class="gold big" ${S.coins<5000?'disabled':''} onclick="openRam(10)">افتح 10 مرة واحدة: 5000 <co-in></co-in></button><p class="muted">فرصة النجم 8% في كل فتحة، ومضمون على الأكتر كل 20 فتحة.</p></div>`};
 R.home=()=>{const top=[...S.line.map(byId)].sort((a,b)=>b.r-a.r).slice(0,3),m=coach(),rd=ready();
  $('home').innerHTML=`<div class="wrap menu hm">
- <div class="bar top">${logo(38)}<div class="who"><b>غيث كورة</b><small>فوز ${S.wins} من ${S.played}</small></div><span class="ovr">${rating()}</span><span class="pts"><co-in></co-in> ${S.coins}</span></div>
+ <div class="bar top">${logo(38)}<div class="who"><b>كورة مصر</b><small>فوز ${S.wins} من ${S.played}</small></div><span class="ovr">${rating()}</span><span class="pts"><co-in></co-in> ${S.coins}</span></div>
  ${S.note?`<div class="bar note">${S.note}</div>`:''}
  <button class="play" onclick="show('play')">${mosque('sky')}<div class="stars3">${[top[1],top[0],top[2]].map(p=>card(p)).join('')}</div><span class="go">⚽ العب ماتش</span></button>
  <div class="hg"><button class="hc p5" onclick="selSlot=null;show('squad')"><i>👕</i><strong>التشكيلة</strong><small>${m.t}</small></button>
